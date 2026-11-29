@@ -58,6 +58,7 @@ dependencies {
     implementation(libs.firebase.database)
     implementation(libs.kotlinx.coroutines.play.services)
 
+    implementation("com.google.firebase:firebase-auth")
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")

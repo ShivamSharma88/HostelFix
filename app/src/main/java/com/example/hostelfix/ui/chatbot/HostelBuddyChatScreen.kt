@@ -19,6 +19,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 data class ChatMessage(
@@ -50,12 +52,19 @@ fun HostelBuddyChatScreen(
     }
     var inputText by remember { mutableStateOf("") }
     var isReplying by remember { mutableStateOf(false) }
+    var replyTimeoutJob by remember { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            replyTimeoutJob?.cancel()
         }
     }
 
@@ -72,11 +81,31 @@ fun HostelBuddyChatScreen(
         )
         inputText = ""
         isReplying = true
+        replyTimeoutJob?.cancel()
 
         if (onSendPrompt != null) {
+            var responded = false
+            replyTimeoutJob = scope.launch {
+                delay(10_000L)
+                if (!responded && isReplying) {
+                    responded = true
+                    messages.add(
+                        ChatMessage(
+                            id = "b_${System.nanoTime()}",
+                            text = "HostelBuddy timed out trying to reply. Please try again.",
+                            isUser = false
+                        )
+                    )
+                    isReplying = false
+                }
+            }
+
             try {
                 onSendPrompt(prompt) { reply ->
                     scope.launch {
+                        if (responded) return@launch
+                        responded = true
+                        replyTimeoutJob?.cancel()
                         messages.add(
                             ChatMessage(
                                 id = "b_${System.nanoTime()}",
@@ -88,14 +117,18 @@ fun HostelBuddyChatScreen(
                     }
                 }
             } catch (_: Exception) {
-                messages.add(
-                    ChatMessage(
-                        id = "b_${System.nanoTime()}",
-                        text = "Couldn't get a response right now. Please try again.",
-                        isUser = false
+                if (!responded) {
+                    responded = true
+                    replyTimeoutJob?.cancel()
+                    messages.add(
+                        ChatMessage(
+                            id = "b_${System.nanoTime()}",
+                            text = "Couldn't get a response right now. Please try again.",
+                            isUser = false
+                        )
                     )
-                )
-                isReplying = false
+                    isReplying = false
+                }
             }
         } else {
             val fallbackReply = when {
@@ -171,6 +204,7 @@ fun HostelBuddyChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
+                        .imePadding()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {

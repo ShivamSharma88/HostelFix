@@ -13,7 +13,12 @@ object PasswordHasher {
     private const val EXPECTED_HASH_BYTES = KEY_LENGTH_BITS / 8
     private const val SALT_BYTES = 16
 
+    /**
+     * Derives a salted PBKDF2 hash (`saltB64:hashB64`).
+     * Call from a background dispatcher (such as `Dispatchers.IO`) to avoid main-thread frame drops.
+     */
     fun hashPassword(plainPassword: String): String {
+        require(plainPassword.isNotEmpty()) { "Password must not be empty" }
         val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
         val chars = plainPassword.toCharArray()
         val derived = pbkdf2(chars, salt, ITERATIONS, KEY_LENGTH_BITS)
@@ -22,7 +27,12 @@ object PasswordHasher {
         return "$saltB64:$hashB64"
     }
 
+    /**
+     * Verifies a candidate password against a stored `saltB64:hashB64` value using constant-time comparison.
+     * Call from a background dispatcher (such as `Dispatchers.IO`) to avoid main-thread frame drops.
+     */
     fun verifyPassword(plainPassword: String, storedValue: String): Boolean {
+        if (plainPassword.isEmpty() || storedValue.isBlank()) return false
         val parts = storedValue.split(":")
         if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) return false
 

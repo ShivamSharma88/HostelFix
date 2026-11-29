@@ -72,6 +72,54 @@ fun FileComplaintScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (isSubmitting) return@Button
+                            val cleanTitle = title.trim()
+                            val cleanDesc = description.trim()
+                            if (cleanTitle.isBlank() || cleanDesc.isBlank()) {
+                                showError = true
+                            } else {
+                                isSubmitting = true
+                                onSubmitComplaint(cleanTitle, cleanDesc, selectedCategory) {
+                                    isSubmitting = false
+                                    showSubmittedDialog = true
+                                }
+                            }
+                        },
+                        enabled = !isSubmitting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = if (isSubmitting) "Submitting..." else "Submit Complaint",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
     ) { padding ->
         Column(
@@ -131,7 +179,7 @@ fun FileComplaintScreen(
                         singleLine = true,
                         enabled = !isSubmitting,
                         shape = RoundedCornerShape(12.dp),
-                        isError = showError && title.isBlank()
+                        isError = showError && title.trim().isBlank()
                     )
 
                     OutlinedTextField(
@@ -147,7 +195,7 @@ fun FileComplaintScreen(
                             .height(150.dp),
                         enabled = !isSubmitting,
                         shape = RoundedCornerShape(12.dp),
-                        isError = showError && description.isBlank()
+                        isError = showError && description.trim().isBlank()
                     )
 
                     if (showError) {
@@ -165,41 +213,6 @@ fun FileComplaintScreen(
                         }
                     }
                 }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            Button(
-                onClick = {
-                    if (isSubmitting) return@Button
-                    if (title.isBlank() || description.isBlank()) {
-                        showError = true
-                    } else {
-                        isSubmitting = true
-                        onSubmitComplaint(title.trim(), description.trim(), selectedCategory) {
-                            isSubmitting = false
-                            showSubmittedDialog = true
-                        }
-                    }
-                },
-                enabled = !isSubmitting,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(
-                    text = if (isSubmitting) "Submitting..." else "Submit Complaint",
-                    fontWeight = FontWeight.SemiBold
-                )
             }
         }
     }

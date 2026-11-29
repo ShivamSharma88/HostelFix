@@ -67,6 +67,51 @@ fun AddIssueScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (isSubmitting) return@Button
+                            val cleanTitle = title.trim()
+                            if (cleanTitle.isNotBlank()) {
+                                isSubmitting = true
+                                onSubmit(cleanTitle, description.trim()) {
+                                    isSubmitting = false
+                                    showSubmittedDialog = true
+                                }
+                            }
+                        },
+                        enabled = !isSubmitting && hasValidTitle,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        if (isSubmitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = if (isSubmitting) "Submitting..." else "Submit Issue",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
     ) { padding ->
         Column(
@@ -124,40 +169,6 @@ fun AddIssueScreen(
                         shape = RoundedCornerShape(12.dp)
                     )
                 }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            Button(
-                onClick = {
-                    if (isSubmitting) return@Button
-                    val cleanTitle = title.trim()
-                    if (cleanTitle.isNotBlank()) {
-                        isSubmitting = true
-                        onSubmit(cleanTitle, description.trim()) {
-                            isSubmitting = false
-                            showSubmittedDialog = true
-                        }
-                    }
-                },
-                enabled = !isSubmitting && hasValidTitle,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(
-                    text = if (isSubmitting) "Submitting..." else "Submit Issue",
-                    fontWeight = FontWeight.SemiBold
-                )
             }
         }
     }

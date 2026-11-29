@@ -160,10 +160,11 @@ fun UserDetailsScreen(
 
                                     dao.getUserByUsername(targetRegNo)?.let { updated ->
                                         try {
-                                            withTimeoutOrNull(5000L) {
+                                            withTimeoutOrNull(8000L) {
                                                 profileSync.backupProfile(updated)
                                             }
                                         } catch (e: Exception) {
+                                            if (e is kotlinx.coroutines.CancellationException) throw e
                                             android.util.Log.e("FirebaseProfileSync", "Link sync failed", e)
                                         }
                                     }
@@ -311,10 +312,11 @@ fun UserDetailsScreen(
                         val updatedUser = dao.getUserByUsername(targetRegNo)
                         if (updatedUser != null) {
                             try {
-                                withTimeoutOrNull(5000L) {
+                                withTimeoutOrNull(8000L) {
                                     profileSync.backupProfile(updatedUser)
                                 }
                             } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
                                 android.util.Log.e("FirebaseProfileSync", "Profile backup failed", e)
                             }
                         }

@@ -1,7 +1,14 @@
 package com.example.hostelfix.data
 
+import android.util.Log
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ValueEventListener
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -23,8 +30,16 @@ class FirebaseIssueSync(
         "https://hostelfix-app-74692-default-rtdb.asia-southeast1.firebasedatabase.app"
     )
 ) {
+    companion object {
+        private const val TAG = "FirebaseIssueSync"
+    }
+
+    private var activeListener: ValueEventListener? = null
+    private var activeListenedRegNo: String? = null
+
     private fun sanitizeKey(raw: String): String =
         raw.trim()
+            .lowercase()
             .replace("@", "_at_")
             .replace(Regex("[.#$\\[\\]/]"), "_")
 
@@ -47,10 +62,10 @@ class FirebaseIssueSync(
             .child(sanitizeKey(studentId))
             .child("issues")
 
-    suspend fun backupIssue(issue: IssueEntity) = withContext(Dispatchers.IO) {
+    private suspend fun writeIssueInternal(issue: IssueEntity) {
         val cleanRegNo = issue.studentEmail.trim()
         val cleanTitle = issue.title.trim()
-        if (!RegistrationNumberHelper.isValid(cleanRegNo) || cleanTitle.isBlank()) return@withContext
+        if (!RegistrationNumberHelper.isValid(cleanRegNo) || cleanTitle.isBlank()) return
 
         val rawKey = issue.syncKey.trim().ifBlank { UUID.randomUUID().toString() }
         val effectiveSyncKey = sanitizeKey(rawKey).ifBlank { UUID.randomUUID().toString() }
@@ -83,38 +98,111 @@ class FirebaseIssueSync(
             timeAgo = resolvedTimeAgo,
             createdAt = resolvedCreatedAt
         )
-        issuesRef(cleanRegNo)
-            .child(effectiveSyncKey)
-            .setValue(record)
-            .await()
+        try {
+            issuesRef(cleanRegNo)
+                .child(effectiveSyncKey)
+                .setValue(record)
+                .await()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Failed to backup issue $effectiveSyncKey", e)
+        }
+    }
+
+    suspend fun backupIssue(issue: IssueEntity) = withContext(Dispatchers.IO) {
+        val cleanRegNo = issue.studentEmail.trim()
+        val cleanTitle = issue.title.trim()
+        if (!RegistrationNumberHelper.isValid(cleanRegNo) || cleanTitle.isBlank()) return@withContext
+        if (!FirebaseAuthHelper.ensureStudentSignedIn()) return@withContext
+        writeIssueInternal(issue)
     }
 
     suspend fun deleteIssueFromFirebase(issue: IssueEntity) = withContext(Dispatchers.IO) {
         val cleanRegNo = issue.studentEmail.trim()
         val cleanSyncKey = sanitizeKey(issue.syncKey)
         if (!RegistrationNumberHelper.isValid(cleanRegNo) || cleanSyncKey.isBlank()) return@withContext
+        if (!FirebaseAuthHelper.ensureStudentSignedIn()) return@withContext
 
-        issuesRef(cleanRegNo)
-            .child(cleanSyncKey)
-            .removeValue()
-            .await()
+        try {
+            issuesRef(cleanRegNo)
+                .child(cleanSyncKey)
+                .removeValue()
+                .await()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Failed to delete issue $cleanSyncKey from Firebase", e)
+        }
     }
 
     suspend fun backupAllIssuesToFirebase(email: String) = withContext(Dispatchers.IO) {
         val cleanRegNo = email.trim()
         if (!RegistrationNumberHelper.isValid(cleanRegNo)) return@withContext
+        if (!FirebaseAuthHelper.ensureStudentSignedIn()) return@withContext
 
-        val localIssues = dao.getIssuesOnceForStudent(cleanRegNo)
-        localIssues.forEach { issue ->
-            backupIssue(issue)
+        try {
+            val localIssues = dao.getIssuesOnceForStudent(cleanRegNo)
+            localIssues.forEach { issue ->
+                writeIssueInternal(issue)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Failed to backup all issues for $cleanRegNo", e)
         }
     }
 
     suspend fun restoreIssuesFromFirebase(email: String) = withContext(Dispatchers.IO) {
         val cleanRegNo = email.trim()
         if (!RegistrationNumberHelper.isValid(cleanRegNo)) return@withContext
+        if (!FirebaseAuthHelper.ensureStudentSignedIn()) return@withContext
 
-        val snapshot = issuesRef(cleanRegNo).get().await()
+        try {
+            val snapshot = issuesRef(cleanRegNo).get().await()
+            syncSnapshotToRoom(cleanRegNo, snapshot)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Failed to restore issues for $cleanRegNo", e)
+        }
+    }
+
+    suspend fun startLiveSyncForStudent(email: String, scope: CoroutineScope) {
+        val cleanRegNo = email.trim()
+        if (!RegistrationNumberHelper.isValid(cleanRegNo)) return
+        if (!FirebaseAuthHelper.ensureStudentSignedIn()) return
+
+        stopLiveSync()
+
+        val ref = issuesRef(cleanRegNo)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                scope.launch(Dispatchers.IO) {
+                    syncSnapshotToRoom(cleanRegNo, snapshot)
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "Live sync cancelled for $cleanRegNo: ${error.message}")
+            }
+        }
+        activeListenedRegNo = cleanRegNo
+        activeListener = listener
+        ref.addValueEventListener(listener)
+    }
+
+    fun stopLiveSync() {
+        val regNo = activeListenedRegNo
+        val listener = activeListener
+        if (regNo != null && listener != null) {
+            try {
+                issuesRef(regNo).removeEventListener(listener)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error removing live sync listener", e)
+            }
+        }
+        activeListenedRegNo = null
+        activeListener = null
+    }
+
+    private suspend fun syncSnapshotToRoom(cleanRegNo: String, snapshot: DataSnapshot) {
         for (child in snapshot.children) {
             val remote = child.getValue(FirebaseIssueRecord::class.java) ?: continue
             val rawKey = remote.syncKey.trim().ifBlank { child.key.orEmpty().trim() }
@@ -122,24 +210,110 @@ class FirebaseIssueSync(
             val cleanTitle = remote.title.trim()
             if (effectiveSyncKey.isBlank() || cleanTitle.isBlank()) continue
 
+            val resolvedStudentId = remote.studentEmail.trim().ifBlank { cleanRegNo }
+            val cleanDescription = remote.description.trim()
+            val normalizedCategory = normalizeCategory(remote.category)
+            val normalizedStatus = normalizeStatus(remote.status)
+            val remoteTimeAgo = remote.timeAgo.trim()
+
             val existing = dao.getIssueBySyncKey(cleanRegNo, effectiveSyncKey)
             val resolvedCreatedAt = when {
                 remote.createdAt > 0L -> remote.createdAt
                 existing != null && existing.createdAt > 0L -> existing.createdAt
                 else -> System.currentTimeMillis()
             }
-            val entityToSave = IssueEntity(
-                id = existing?.id ?: 0,
-                syncKey = effectiveSyncKey,
-                studentEmail = remote.studentEmail.trim().ifBlank { cleanRegNo },
-                title = cleanTitle,
-                description = remote.description.trim(),
-                category = normalizeCategory(remote.category),
-                status = normalizeStatus(remote.status),
-                timeAgo = remote.timeAgo.trim().ifBlank { "Restored" },
-                createdAt = resolvedCreatedAt
-            )
-            dao.insertIssue(entityToSave)
+
+            if (existing != null) {
+                val resolvedTimeAgo = when {
+                    remoteTimeAgo.isNotBlank() && remoteTimeAgo != "Restored" -> remoteTimeAgo
+                    existing.timeAgo.isNotBlank() -> existing.timeAgo
+                    else -> remoteTimeAgo.ifBlank { "Restored" }
+                }
+                if (
+                    existing.status != normalizedStatus ||
+                    existing.title != cleanTitle ||
+                    existing.description != cleanDescription ||
+                    existing.category != normalizedCategory
+                ) {
+                    dao.updateIssueFromSync(
+                        email = cleanRegNo,
+                        syncKey = effectiveSyncKey,
+                        title = cleanTitle,
+                        description = cleanDescription,
+                        category = normalizedCategory,
+                        status = normalizedStatus,
+                        timeAgo = resolvedTimeAgo,
+                        createdAt = resolvedCreatedAt
+                    )
+                }
+            } else {
+                dao.insertIssue(
+                    IssueEntity(
+                        syncKey = effectiveSyncKey,
+                        studentEmail = resolvedStudentId,
+                        title = cleanTitle,
+                        description = cleanDescription,
+                        category = normalizedCategory,
+                        status = normalizedStatus,
+                        timeAgo = remoteTimeAgo.ifBlank { "Restored" },
+                        createdAt = resolvedCreatedAt
+                    )
+                )
+            }
         }
     }
+
+    suspend fun fetchAllIssuesForWarden(): List<FirebaseIssueRecord> = withContext(Dispatchers.IO) {
+        if (!FirebaseAuthHelper.isSignedIn()) return@withContext emptyList()
+
+        return@withContext try {
+            val snapshot = database.reference.child("students").get().await()
+            val allIssues = mutableListOf<FirebaseIssueRecord>()
+
+            for (studentNode in snapshot.children) {
+                val regNo = studentNode.key.orEmpty().trim()
+                val issuesNode = studentNode.child("issues")
+                for (issueNode in issuesNode.children) {
+                    val record = issueNode.getValue(FirebaseIssueRecord::class.java) ?: continue
+                    val key = sanitizeKey(record.syncKey.trim().ifBlank { issueNode.key.orEmpty().trim() })
+                    if (key.isBlank() || record.title.isBlank()) continue
+
+                    allIssues.add(
+                        record.copy(
+                            syncKey = key,
+                            studentEmail = record.studentEmail.trim().ifBlank { regNo },
+                            category = normalizeCategory(record.category),
+                            status = normalizeStatus(record.status)
+                        )
+                    )
+                }
+            }
+            allIssues.sortedByDescending { it.createdAt }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Failed to fetch all issues for warden", e)
+            emptyList()
+        }
+    }
+
+    suspend fun updateIssueStatus(regNo: String, syncKey: String, newStatus: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val cleanRegNo = regNo.trim()
+            val cleanKey = sanitizeKey(syncKey)
+            if (!RegistrationNumberHelper.isValid(cleanRegNo) || cleanKey.isBlank()) return@withContext false
+            if (!FirebaseAuthHelper.isSignedIn()) return@withContext false
+
+            return@withContext try {
+                issuesRef(cleanRegNo)
+                    .child(cleanKey)
+                    .child("status")
+                    .setValue(normalizeStatus(newStatus))
+                    .await()
+                true
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.e(TAG, "Failed to update issue status for $cleanKey", e)
+                false
+            }
+        }
 }

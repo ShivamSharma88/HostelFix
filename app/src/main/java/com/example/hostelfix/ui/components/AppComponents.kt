@@ -56,6 +56,7 @@ fun statusLabel(status: String): String = when (status.uppercase()) {
 
 /** "Just now", "12 min ago", "3 hr ago", "2 d ago", or a date. Based on createdAt, so it never goes stale. */
 fun relativeTime(createdAt: Long, now: Long = System.currentTimeMillis()): String {
+    if (createdAt <= 0L) return "Just now"
     val minutes = (now - createdAt).coerceAtLeast(0L) / 60_000L
     return when {
         minutes < 1 -> "Just now"

@@ -2,16 +2,25 @@ package com.example.hostelfix
 
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.*
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
@@ -19,6 +28,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.hostelfix.data.FirebaseAuthHelper
+import com.example.hostelfix.data.FirebaseIssueRecord
 import com.example.hostelfix.data.FirebaseIssueSync
 import com.example.hostelfix.data.FirebaseProfileSync
 import com.example.hostelfix.data.HostelDatabase
@@ -32,11 +43,19 @@ import com.example.hostelfix.ui.login.LoginScreen
 import com.example.hostelfix.ui.profile.UserDetailsScreen
 import com.example.hostelfix.ui.splash.SplashScreen
 import com.example.hostelfix.ui.theme.HostelFixTheme
+import com.example.hostelfix.ui.warden.WardenDashboardScreen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        private const val SYNC_TAG = "FirebaseSync"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -50,6 +69,7 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     val navController = rememberNavController()
+                    val coroutineScope = rememberCoroutineScope()
                     val issueSync = remember { FirebaseIssueSync(dao) }
                     val profileSync = remember { FirebaseProfileSync(dao) }
                     var activeRegNo by remember { mutableStateOf<String?>(null) }
@@ -60,10 +80,18 @@ class MainActivity : ComponentActivity() {
                     var inProgressCount by remember { mutableIntStateOf(0) }
                     var resolvedCount by remember { mutableIntStateOf(0) }
                     var studentIssues by remember { mutableStateOf<List<IssueEntity>>(emptyList()) }
+                    var wardenIssues by remember { mutableStateOf<List<FirebaseIssueRecord>>(emptyList()) }
+
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            issueSync.stopLiveSync()
+                        }
+                    }
 
                     LaunchedEffect(activeRegNo) {
                         val cleanRegNo = activeRegNo?.trim()?.takeIf { it.isNotEmpty() }
                         if (cleanRegNo == null) {
+                            issueSync.stopLiveSync()
                             openCount = 0
                             inProgressCount = 0
                             resolvedCount = 0
@@ -72,41 +100,72 @@ class MainActivity : ComponentActivity() {
                         }
 
                         try {
-                            withTimeoutOrNull(4000L) {
-                                profileSync.restoreProfile(cleanRegNo)
-                                issueSync.restoreIssuesFromFirebase(cleanRegNo)
+                            withTimeoutOrNull(10_000L) {
+                                withContext(Dispatchers.IO) {
+                                    try {
+                                        profileSync.restoreProfile(cleanRegNo)
+                                    } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
+                                        Log.e(SYNC_TAG, "Profile restore failed", e)
+                                    }
+                                    try {
+                                        issueSync.restoreIssuesFromFirebase(cleanRegNo)
+                                    } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
+                                        Log.e(SYNC_TAG, "Issues restore failed", e)
+                                    }
+                                    try {
+                                        issueSync.backupAllIssuesToFirebase(cleanRegNo)
+                                    } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
+                                        Log.e(SYNC_TAG, "Issues backup failed", e)
+                                    }
+                                }
                             }
-                            dao.getUserByUsername(cleanRegNo)?.let { refreshed ->
+                            issueSync.startLiveSyncForStudent(cleanRegNo, lifecycleScope)
+                            withContext(Dispatchers.IO) {
+                                dao.getUserByUsername(cleanRegNo)
+                            }?.let { refreshed ->
                                 studentName = refreshed.name
                             }
                         } catch (e: Exception) {
-                            android.util.Log.e("FirebaseSync", "Restore failed", e)
+                            if (e is CancellationException) throw e
+                            Log.e(SYNC_TAG, "Restore failed", e)
                         }
 
-                        launch {
-                            dao.getOpenCount(cleanRegNo).collectLatest { openCount = it }
+                        launch(Dispatchers.IO) {
+                            dao.getOpenCount(cleanRegNo).collectLatest { count ->
+                                withContext(Dispatchers.Main) { openCount = count }
+                            }
                         }
-                        launch {
-                            dao.getInProgressCount(cleanRegNo).collectLatest { inProgressCount = it }
+                        launch(Dispatchers.IO) {
+                            dao.getInProgressCount(cleanRegNo).collectLatest { count ->
+                                withContext(Dispatchers.Main) { inProgressCount = count }
+                            }
                         }
-                        launch {
-                            dao.getResolvedCount(cleanRegNo).collectLatest { resolvedCount = it }
+                        launch(Dispatchers.IO) {
+                            dao.getResolvedCount(cleanRegNo).collectLatest { count ->
+                                withContext(Dispatchers.Main) { resolvedCount = count }
+                            }
                         }
-                        launch {
-                            dao.getIssuesForStudent(cleanRegNo).collectLatest { studentIssues = it }
+                        launch(Dispatchers.IO) {
+                            dao.getIssuesForStudent(cleanRegNo).collectLatest { list ->
+                                withContext(Dispatchers.Main) { studentIssues = list }
+                            }
                         }
                     }
 
                     val deleteIssueAction: (IssueEntity) -> Unit = { issue ->
                         if (issue.canBeDeleted()) {
-                            lifecycleScope.launch {
+                            lifecycleScope.launch(Dispatchers.IO) {
                                 dao.deleteIssue(issue)
                                 try {
-                                    withTimeoutOrNull(3000L) {
+                                    withTimeoutOrNull(8_000L) {
                                         issueSync.deleteIssueFromFirebase(issue)
                                     }
                                 } catch (e: Exception) {
-                                    android.util.Log.e("FirebaseSync", "Delete failed", e)
+                                    if (e is CancellationException) throw e
+                                    Log.e(SYNC_TAG, "Delete failed", e)
                                 }
                             }
                         }
@@ -131,7 +190,7 @@ class MainActivity : ComponentActivity() {
                             return
                         }
 
-                        lifecycleScope.launch {
+                        lifecycleScope.launch(Dispatchers.IO) {
                             val newIssue = IssueEntity(
                                 studentEmail = regNo,
                                 title = title,
@@ -147,13 +206,22 @@ class MainActivity : ComponentActivity() {
                                 newIssue
                             }
                             try {
-                                withTimeoutOrNull(3000L) {
+                                withTimeoutOrNull(8_000L) {
                                     issueSync.backupIssue(savedIssue)
                                 }
                             } catch (e: Exception) {
-                                android.util.Log.e("FirebaseSync", "Backup failed", e)
+                                if (e is CancellationException) throw e
+                                Log.e(SYNC_TAG, "Backup failed", e)
                             }
-                            onDone()
+                            withContext(Dispatchers.Main) {
+                                onDone()
+                            }
+                        }
+                    }
+
+                    fun refreshWardenIssues() {
+                        coroutineScope.launch {
+                            wardenIssues = issueSync.fetchAllIssuesForWarden()
                         }
                     }
 
@@ -184,6 +252,37 @@ class MainActivity : ComponentActivity() {
                                     studentName = user.name
                                     navController.navigate("home") {
                                         popUpTo("login") { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onWardenLoginSuccess = {
+                                    coroutineScope.launch {
+                                        wardenIssues = issueSync.fetchAllIssuesForWarden()
+                                        navController.navigate("warden_dashboard") {
+                                            popUpTo("login") { inclusive = true }
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        composable("warden_dashboard") {
+                            WardenDashboardScreen(
+                                issues = wardenIssues,
+                                onUpdateStatus = { regNo, syncKey, newStatus ->
+                                    coroutineScope.launch {
+                                        val updated = issueSync.updateIssueStatus(regNo, syncKey, newStatus)
+                                        if (updated) {
+                                            wardenIssues = issueSync.fetchAllIssuesForWarden()
+                                        }
+                                    }
+                                },
+                                onRefresh = { refreshWardenIssues() },
+                                onLogout = {
+                                    FirebaseAuthHelper.signOut()
+                                    wardenIssues = emptyList()
+                                    navController.navigate("login") {
+                                        popUpTo("warden_dashboard") { inclusive = true }
                                         launchSingleTop = true
                                     }
                                 }
@@ -224,6 +323,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onLogout = {
+                                    issueSync.stopLiveSync()
+                                    FirebaseAuthHelper.signOut()
                                     activeRegNo = null
                                     openCount = 0
                                     inProgressCount = 0

@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.hostelfix.data.FirebaseAuthHelper
 import com.example.hostelfix.data.FirebaseProfileSync
 import com.example.hostelfix.data.GoogleAuthHelper
 import com.example.hostelfix.data.HostelDao
@@ -32,13 +33,16 @@ fun LoginScreen(
     dao: HostelDao,
     profileSync: FirebaseProfileSync = remember(dao) { FirebaseProfileSync(dao) },
     webClientId: String = "2475045038-ginqkrmuta8k629jid8tklepaoufre56.apps.googleusercontent.com",
-    onLoginSuccess: (UserEntity) -> Unit
+    onLoginSuccess: (UserEntity) -> Unit,
+    onWardenLoginSuccess: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
+    var isWardenMode by remember { mutableStateOf(false) }
     var isRegisterMode by remember { mutableStateOf(false) }
+    var wardenEmail by remember { mutableStateOf("") }
     var registrationNumber by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -88,10 +92,10 @@ fun LoginScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = if (isRegisterMode) {
-                            "Register with your 8-digit registration number"
-                        } else {
-                            "Campus maintenance & issue desk"
+                        text = when {
+                            isWardenMode -> "Warden & admin ticket console"
+                            isRegisterMode -> "Register with your 8-digit registration number"
+                            else -> "Campus maintenance & issue desk"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -114,50 +118,98 @@ fun LoginScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilterChip(
-                            selected = !isRegisterMode,
+                            selected = !isWardenMode,
                             onClick = {
                                 if (!isLoading) {
-                                    isRegisterMode = false
+                                    isWardenMode = false
                                     errorMessage = null
                                 }
                             },
-                            label = { Text("Login") },
+                            label = { Text("Student") },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         )
                         FilterChip(
-                            selected = isRegisterMode,
+                            selected = isWardenMode,
                             onClick = {
                                 if (!isLoading) {
-                                    isRegisterMode = true
+                                    isWardenMode = true
+                                    isRegisterMode = false
                                     errorMessage = null
                                 }
                             },
-                            label = { Text("Create Account") },
+                            label = { Text("Warden") },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         )
                     }
 
-                    OutlinedTextField(
-                        value = registrationNumber,
-                        onValueChange = { input ->
-                            registrationNumber = input.filter { it.isDigit() }.take(8)
-                            errorMessage = null
-                        },
-                        label = { Text("Registration Number (8 digits)") },
-                        placeholder = { Text("e.g. 12410620") },
-                        supportingText = {
-                            if (isRegisterMode) {
-                                Text("Starts with 121–125 followed by 5 digits")
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        enabled = !isLoading,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (!isWardenMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = !isRegisterMode,
+                                onClick = {
+                                    if (!isLoading) {
+                                        isRegisterMode = false
+                                        errorMessage = null
+                                    }
+                                },
+                                label = { Text("Login") },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = isRegisterMode,
+                                onClick = {
+                                    if (!isLoading) {
+                                        isRegisterMode = true
+                                        errorMessage = null
+                                    }
+                                },
+                                label = { Text("Create Account") },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = registrationNumber,
+                            onValueChange = { input ->
+                                registrationNumber = input.filter { it.isDigit() }.take(8)
+                                errorMessage = null
+                            },
+                            label = { Text("Registration Number (8 digits)") },
+                            placeholder = { Text("e.g. 12410620") },
+                            supportingText = {
+                                if (isRegisterMode) {
+                                    Text("Starts with 121–125 followed by 5 digits")
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = wardenEmail,
+                            onValueChange = {
+                                wardenEmail = it
+                                errorMessage = null
+                            },
+                            label = { Text("Warden Email") },
+                            placeholder = { Text("warden@hostelfix.com") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            singleLine = true,
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
                     OutlinedTextField(
                         value = password,
@@ -173,7 +225,7 @@ fun LoginScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (isRegisterMode) {
+                    if (!isWardenMode && isRegisterMode) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
 
                         OutlinedTextField(
@@ -246,6 +298,31 @@ fun LoginScreen(
 
                     Button(
                         onClick = {
+                            if (isWardenMode) {
+                                val cleanEmail = wardenEmail.trim()
+                                if (cleanEmail.isBlank() || password.isBlank()) {
+                                    errorMessage = "Enter both warden email and password."
+                                    return@Button
+                                }
+                                isLoading = true
+                                errorMessage = null
+                                scope.launch {
+                                    val result = withTimeoutOrNull(6000L) {
+                                        FirebaseAuthHelper.signInWarden(cleanEmail, password)
+                                    } ?: Result.failure(Exception("Warden sign-in timed out."))
+
+                                    result.onSuccess {
+                                        isLoading = false
+                                        password = ""
+                                        onWardenLoginSuccess()
+                                    }.onFailure { err ->
+                                        isLoading = false
+                                        errorMessage = err.message ?: "Warden sign-in failed."
+                                    }
+                                }
+                                return@Button
+                            }
+
                             val cleanRegNo = registrationNumber.trim()
                             if (cleanRegNo.isBlank() || password.isBlank()) {
                                 errorMessage = "Enter both registration number and password."
@@ -289,7 +366,7 @@ fun LoginScreen(
                                         dao.insertUser(newUser)
 
                                         try {
-                                            withTimeoutOrNull(4000L) {
+                                            withTimeoutOrNull(8000L) {
                                                 profileSync.backupProfile(newUser)
                                             }
                                         } catch (_: Exception) {
@@ -307,7 +384,7 @@ fun LoginScreen(
                                         }
 
                                         try {
-                                            withTimeoutOrNull(4000L) {
+                                            withTimeoutOrNull(8000L) {
                                                 profileSync.restoreProfile(user.username)
                                             }
                                         } catch (_: Exception) {
@@ -340,8 +417,10 @@ fun LoginScreen(
                         }
                         Text(
                             text = when {
+                                isLoading && isWardenMode -> "Signing in as Warden..."
                                 isLoading && isRegisterMode -> "Creating account..."
                                 isLoading -> "Signing in..."
+                                isWardenMode -> "Warden Login"
                                 isRegisterMode -> "Create Account"
                                 else -> "Login"
                             },
@@ -349,136 +428,139 @@ fun LoginScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        HorizontalDivider(
-                            modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        )
-                        Text(
-                            text = "OR",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp)
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        )
-                    }
+                    if (!isWardenMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HorizontalDivider(
+                                modifier = Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            Text(
+                                text = "OR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        }
 
-                    OutlinedButton(
-                        onClick = {
-                            if (isLoading) return@OutlinedButton
-                            isLoading = true
-                            errorMessage = null
+                        OutlinedButton(
+                            onClick = {
+                                if (isLoading) return@OutlinedButton
+                                isLoading = true
+                                errorMessage = null
 
-                            scope.launch {
-                                val picked = GoogleAuthHelper.pickGoogleAccount(context, webClientId)
-                                picked.onSuccess { account ->
-                                    val cleanEmail = account.email.trim().lowercase()
-                                    val typedRegNo = registrationNumber.trim()
+                                scope.launch {
+                                    val picked = GoogleAuthHelper.pickGoogleAccount(context, webClientId)
+                                    picked.onSuccess { account ->
+                                        val cleanEmail = account.email.trim().lowercase()
+                                        val typedRegNo = registrationNumber.trim()
 
-                                    val linkedRegNo = try {
-                                        withTimeoutOrNull(5000L) {
-                                            profileSync.findRegNoForGoogleEmail(cleanEmail)
-                                        } ?: dao.getUserByLinkedGoogleEmail(cleanEmail)?.username
-                                    } catch (_: Exception) {
-                                        dao.getUserByLinkedGoogleEmail(cleanEmail)?.username
-                                    }
-
-                                    if (!linkedRegNo.isNullOrBlank() && typedRegNo.isNotBlank() && typedRegNo != linkedRegNo) {
-                                        errorMessage = "This Gmail is already linked to registration number $linkedRegNo."
-                                        isLoading = false
-                                        return@onSuccess
-                                    }
-
-                                    val targetRegNo = linkedRegNo ?: typedRegNo
-                                    if (!RegistrationNumberHelper.isValid(targetRegNo)) {
-                                        errorMessage = "No account linked to $cleanEmail yet. Enter your 8-digit registration number (121–125) to link or register."
-                                        isLoading = false
-                                        return@onSuccess
-                                    }
-
-                                    try {
-                                        withTimeoutOrNull(4000L) {
-                                            profileSync.restoreProfile(targetRegNo)
+                                        val linkedRegNo = try {
+                                            withTimeoutOrNull(8000L) {
+                                                profileSync.findRegNoForGoogleEmail(cleanEmail)
+                                            } ?: dao.getUserByLinkedGoogleEmail(cleanEmail)?.username
+                                        } catch (_: Exception) {
+                                            dao.getUserByLinkedGoogleEmail(cleanEmail)?.username
                                         }
-                                    } catch (_: Exception) {
-                                        // Continue with local Room data if offline or not yet backed up
-                                    }
 
-                                    val existingUser = dao.getUserByUsername(targetRegNo)
-                                    if (
-                                        existingUser != null &&
-                                        !existingUser.linkedGoogleEmail.isNullOrBlank() &&
-                                        existingUser.linkedGoogleEmail.trim().lowercase() != cleanEmail
-                                    ) {
-                                        errorMessage = "Registration number $targetRegNo is already linked to another Google account."
+                                        if (!linkedRegNo.isNullOrBlank() && typedRegNo.isNotBlank() && typedRegNo != linkedRegNo) {
+                                            errorMessage = "This Gmail is already linked to registration number $linkedRegNo."
+                                            isLoading = false
+                                            return@onSuccess
+                                        }
+
+                                        val targetRegNo = linkedRegNo ?: typedRegNo
+                                        if (!RegistrationNumberHelper.isValid(targetRegNo)) {
+                                            errorMessage = "No account linked to $cleanEmail yet. Enter your 8-digit registration number (121–125) to link or register."
+                                            isLoading = false
+                                            return@onSuccess
+                                        }
+
+                                        try {
+                                            withTimeoutOrNull(8000L) {
+                                                profileSync.restoreProfile(targetRegNo)
+                                            }
+                                        } catch (_: Exception) {
+                                            // Continue with local Room data if offline or not yet backed up
+                                        }
+
+                                        val existingUser = dao.getUserByUsername(targetRegNo)
+                                        if (
+                                            existingUser != null &&
+                                            !existingUser.linkedGoogleEmail.isNullOrBlank() &&
+                                            existingUser.linkedGoogleEmail.trim().lowercase() != cleanEmail
+                                        ) {
+                                            errorMessage = "Registration number $targetRegNo is already linked to another Google account."
+                                            isLoading = false
+                                            return@onSuccess
+                                        }
+
+                                        val activeUser = if (existingUser != null) {
+                                            existingUser.copy(
+                                                name = existingUser.name.ifBlank {
+                                                    account.displayName ?: "Student $targetRegNo"
+                                                },
+                                                linkedGoogleEmail = cleanEmail,
+                                                photoUrl = account.photoUrl ?: existingUser.photoUrl
+                                            ).also { updated ->
+                                                dao.updateUserDetails(
+                                                    username = updated.username,
+                                                    name = updated.name,
+                                                    hostelNumber = updated.hostelNumber,
+                                                    roomNumber = updated.roomNumber,
+                                                    phoneNumber = updated.phoneNumber,
+                                                    department = updated.department,
+                                                    linkedGoogleEmail = updated.linkedGoogleEmail
+                                                )
+                                            }
+                                        } else {
+                                            UserEntity(
+                                                username = targetRegNo,
+                                                password = PasswordHasher.hashPassword(UUID.randomUUID().toString()),
+                                                name = account.displayName?.takeIf { it.isNotBlank() }
+                                                    ?: "Student $targetRegNo",
+                                                linkedGoogleEmail = cleanEmail,
+                                                photoUrl = account.photoUrl
+                                            ).also { created ->
+                                                dao.insertUser(created)
+                                            }
+                                        }
+
+                                        try {
+                                            withTimeoutOrNull(8000L) {
+                                                profileSync.backupProfile(
+                                                    dao.getUserByUsername(activeUser.username) ?: activeUser
+                                                )
+                                            }
+                                        } catch (e: Exception) {
+                                            if (e is kotlinx.coroutines.CancellationException) throw e
+                                            errorMessage = e.message ?: "Google account conflict."
+                                            isLoading = false
+                                            return@onSuccess
+                                        }
+
                                         isLoading = false
-                                        return@onSuccess
-                                    }
-
-                                    val activeUser = if (existingUser != null) {
-                                        existingUser.copy(
-                                            name = existingUser.name.ifBlank {
-                                                account.displayName ?: "Student $targetRegNo"
-                                            },
-                                            linkedGoogleEmail = cleanEmail,
-                                            photoUrl = account.photoUrl ?: existingUser.photoUrl
-                                        ).also { updated ->
-                                            dao.updateUserDetails(
-                                                username = updated.username,
-                                                name = updated.name,
-                                                hostelNumber = updated.hostelNumber,
-                                                roomNumber = updated.roomNumber,
-                                                phoneNumber = updated.phoneNumber,
-                                                department = updated.department,
-                                                linkedGoogleEmail = updated.linkedGoogleEmail
-                                            )
-                                        }
-                                    } else {
-                                        UserEntity(
-                                            username = targetRegNo,
-                                            password = PasswordHasher.hashPassword(UUID.randomUUID().toString()),
-                                            name = account.displayName?.takeIf { it.isNotBlank() }
-                                                ?: "Student $targetRegNo",
-                                            linkedGoogleEmail = cleanEmail,
-                                            photoUrl = account.photoUrl
-                                        ).also { created ->
-                                            dao.insertUser(created)
-                                        }
-                                    }
-
-                                    try {
-                                        withTimeoutOrNull(4000L) {
-                                            profileSync.backupProfile(
-                                                dao.getUserByUsername(activeUser.username) ?: activeUser
-                                            )
-                                        }
-                                    } catch (e: Exception) {
-                                        errorMessage = e.message ?: "Google account conflict."
+                                        onLoginSuccess(dao.getUserByUsername(activeUser.username) ?: activeUser)
+                                    }.onFailure { err ->
+                                        errorMessage = err.message ?: "Google sign-in failed."
                                         isLoading = false
-                                        return@onSuccess
                                     }
-
-                                    isLoading = false
-                                    onLoginSuccess(dao.getUserByUsername(activeUser.username) ?: activeUser)
-                                }.onFailure { err ->
-                                    errorMessage = err.message ?: "Google sign-in failed."
-                                    isLoading = false
                                 }
-                            }
-                        },
-                        enabled = !isLoading,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                    ) {
-                        Text("Continue with Google", fontWeight = FontWeight.SemiBold)
+                            },
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text("Continue with Google", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

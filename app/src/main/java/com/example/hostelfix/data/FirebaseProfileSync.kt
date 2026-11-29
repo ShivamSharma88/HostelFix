@@ -1,9 +1,12 @@
 package com.example.hostelfix.data
 
+import android.util.Log
 import com.google.firebase.database.FirebaseDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 data class FirebaseUserProfile(
     val username: String = "",
@@ -23,11 +26,15 @@ class FirebaseProfileSync(
         "https://hostelfix-app-74692-default-rtdb.asia-southeast1.firebasedatabase.app"
     )
 ) {
+    companion object {
+        private const val TAG = "FirebaseProfileSync"
+    }
+
     private fun sanitizeKey(raw: String): String =
         raw.trim()
             .lowercase()
             .replace("@", "_at_")
-            .replace(Regex("[.#$\\[\\]]"), "_")
+            .replace(Regex("[.#$\\[\\]/]"), "_")
 
     private fun profileRef(regNo: String) =
         database.reference
@@ -46,75 +53,115 @@ class FirebaseProfileSync(
 
         dao.getUserByLinkedGoogleEmail(cleanEmail)?.username?.let { return@withContext it }
 
-        val mappedRegNo = googleLinkRef(cleanEmail).get().await()
-            .getValue(String::class.java)?.trim()
-        if (!mappedRegNo.isNullOrBlank()) {
-            return@withContext mappedRegNo
-        }
+        if (!FirebaseAuthHelper.ensureStudentSignedIn()) return@withContext null
 
-        val studentsSnapshot = database.reference.child("students").get().await()
-        for (studentSnap in studentsSnapshot.children) {
-            val profile = studentSnap.child("profile").getValue(FirebaseUserProfile::class.java)
-            val profileEmail = profile?.linkedGoogleEmail?.trim()?.lowercase()
-            val regNo = profile?.username?.trim()?.ifBlank { studentSnap.key.orEmpty() }
-            if (profileEmail == cleanEmail && !regNo.isNullOrBlank()) {
-                googleLinkRef(cleanEmail).setValue(regNo).await()
-                return@withContext regNo
-            }
+        return@withContext try {
+            googleLinkRef(cleanEmail).get().await()
+                .getValue(String::class.java)?.trim()?.takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Failed to find regNo for Google email", e)
+            null
         }
-
-        null
     }
 
     suspend fun backupProfile(user: UserEntity) = withContext(Dispatchers.IO) {
         val cleanRegNo = user.username.trim()
+        if (!RegistrationNumberHelper.isValid(cleanRegNo)) return@withContext
         val cleanEmail = user.linkedGoogleEmail?.trim()?.lowercase()?.ifBlank { null }
+        if (!FirebaseAuthHelper.ensureStudentSignedIn()) return@withContext
 
-        if (cleanEmail != null) {
-            val existingOwner = googleLinkRef(cleanEmail).get().await()
-                .getValue(String::class.java)?.trim()
-            if (!existingOwner.isNullOrBlank() && !existingOwner.equals(cleanRegNo, ignoreCase = true)) {
-                throw IllegalStateException("This Google account is already linked to registration number $existingOwner.")
+        try {
+            if (cleanEmail != null) {
+                val existingOwner = googleLinkRef(cleanEmail).get().await()
+                    .getValue(String::class.java)?.trim()
+                if (!existingOwner.isNullOrBlank() && !existingOwner.equals(cleanRegNo, ignoreCase = true)) {
+                    throw IllegalStateException("This Google account is already linked to registration number $existingOwner.")
+                }
+                googleLinkRef(cleanEmail).setValue(cleanRegNo).await()
             }
-            googleLinkRef(cleanEmail).setValue(cleanRegNo).await()
-        }
 
-        val profile = FirebaseUserProfile(
-            username = cleanRegNo,
-            name = user.name.trim(),
-            hostelNumber = user.hostelNumber.trim(),
-            roomNumber = user.roomNumber.trim(),
-            phoneNumber = user.phoneNumber.trim(),
-            department = user.department.trim(),
-            linkedGoogleEmail = cleanEmail,
-            photoUrl = user.photoUrl,
-            updatedAt = System.currentTimeMillis()
-        )
-        profileRef(cleanRegNo).setValue(profile).await()
+            val profile = FirebaseUserProfile(
+                username = cleanRegNo,
+                name = user.name.trim(),
+                hostelNumber = user.hostelNumber.trim(),
+                roomNumber = user.roomNumber.trim(),
+                phoneNumber = user.phoneNumber.trim(),
+                department = user.department.trim(),
+                linkedGoogleEmail = cleanEmail,
+                photoUrl = user.photoUrl,
+                updatedAt = System.currentTimeMillis()
+            )
+            profileRef(cleanRegNo).setValue(profile).await()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (e is IllegalStateException) throw e
+            Log.e(TAG, "Failed to backup profile for $cleanRegNo", e)
+        }
     }
 
     suspend fun restoreProfile(regNo: String) = withContext(Dispatchers.IO) {
         val cleanRegNo = regNo.trim()
         if (cleanRegNo.isBlank()) return@withContext
+        if (!FirebaseAuthHelper.ensureStudentSignedIn()) return@withContext
 
-        val remote = profileRef(cleanRegNo).get().await()
-            .getValue(FirebaseUserProfile::class.java) ?: return@withContext
+        try {
+            val remote = profileRef(cleanRegNo).get().await()
+                .getValue(FirebaseUserProfile::class.java) ?: return@withContext
 
-        val remoteUsername = remote.username.trim()
-        val existing = dao.getUserByUsername(cleanRegNo)
-            ?: if (remoteUsername.isNotBlank()) dao.getUserByUsername(remoteUsername) else null
+            val remoteUsername = remote.username.trim()
+            val remoteEmail = remote.linkedGoogleEmail?.trim()?.lowercase()?.ifBlank { null }
+            val existing = dao.getUserByUsername(cleanRegNo)
+                ?: if (remoteUsername.isNotBlank()) dao.getUserByUsername(remoteUsername) else null
 
-        if (existing != null) {
-            dao.updateUserDetails(
-                username = existing.username,
-                name = remote.name.trim().ifBlank { existing.name },
-                hostelNumber = remote.hostelNumber.trim().ifBlank { existing.hostelNumber },
-                roomNumber = remote.roomNumber.trim().ifBlank { existing.roomNumber },
-                phoneNumber = remote.phoneNumber.trim().ifBlank { existing.phoneNumber },
-                department = remote.department.trim().ifBlank { existing.department },
-                linkedGoogleEmail = remote.linkedGoogleEmail?.trim()?.lowercase()?.ifBlank { null }
-                    ?: existing.linkedGoogleEmail
-            )
+            if (existing != null) {
+                val mergedEmail = remoteEmail ?: existing.linkedGoogleEmail
+                dao.updateUserDetails(
+                    username = existing.username,
+                    name = remote.name.trim().ifBlank { existing.name },
+                    hostelNumber = remote.hostelNumber.trim().ifBlank { existing.hostelNumber },
+                    roomNumber = remote.roomNumber.trim().ifBlank { existing.roomNumber },
+                    phoneNumber = remote.phoneNumber.trim().ifBlank { existing.phoneNumber },
+                    department = remote.department.trim().ifBlank { existing.department },
+                    linkedGoogleEmail = mergedEmail
+                )
+                if (!mergedEmail.isNullOrBlank()) {
+                    try {
+                        googleLinkRef(mergedEmail).setValue(existing.username).await()
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        Log.w(TAG, "Could not backfill google_links for ${existing.username}", e)
+                    }
+                }
+            } else {
+                val targetRegNo = remoteUsername.ifBlank { cleanRegNo }
+                if (RegistrationNumberHelper.isValid(targetRegNo)) {
+                    dao.insertUser(
+                        UserEntity(
+                            username = targetRegNo,
+                            password = PasswordHasher.hashPassword(UUID.randomUUID().toString()),
+                            name = remote.name.trim().ifBlank { "Student $targetRegNo" },
+                            hostelNumber = remote.hostelNumber.trim(),
+                            roomNumber = remote.roomNumber.trim(),
+                            phoneNumber = remote.phoneNumber.trim(),
+                            department = remote.department.trim(),
+                            linkedGoogleEmail = remoteEmail,
+                            photoUrl = remote.photoUrl
+                        )
+                    )
+                    if (!remoteEmail.isNullOrBlank()) {
+                        try {
+                            googleLinkRef(remoteEmail).setValue(targetRegNo).await()
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                            Log.w(TAG, "Could not backfill google_links for $targetRegNo", e)
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Failed to restore profile for $cleanRegNo", e)
         }
     }
 }

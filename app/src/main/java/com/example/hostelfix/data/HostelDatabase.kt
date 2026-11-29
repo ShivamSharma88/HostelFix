@@ -41,7 +41,7 @@ data class IssueEntity(
 ) {
     fun canBeDeleted(nowMillis: Long = System.currentTimeMillis()): Boolean {
         val oneHourMillis = 60 * 60 * 1000L
-        return (nowMillis - createdAt) in 0..oneHourMillis
+        return createdAt > 0L && (nowMillis - createdAt) in 0..oneHourMillis
     }
 }
 
@@ -52,6 +52,9 @@ interface HostelDao {
 
     @Query("SELECT * FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM(:username)) LIMIT 1")
     suspend fun getUserByUsername(username: String): UserEntity?
+
+    @Query("SELECT * FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM(:username)) LIMIT 1")
+    suspend fun getUserForLogin(username: String): UserEntity?
 
     @Query("SELECT * FROM users WHERE LOWER(TRIM(username)) = LOWER(TRIM(:username)) AND password = :password LIMIT 1")
     suspend fun loginWithCredentials(username: String, password: String): UserEntity?
@@ -90,8 +93,32 @@ interface HostelDao {
     @Query("SELECT * FROM issues WHERE LOWER(TRIM(studentEmail)) = LOWER(TRIM(:email)) ORDER BY id ASC")
     suspend fun getIssuesOnceForStudent(email: String): List<IssueEntity>
 
-    @Query("SELECT * FROM issues WHERE LOWER(TRIM(studentEmail)) = LOWER(TRIM(:email)) AND TRIM(syncKey) = TRIM(:syncKey) LIMIT 1")
+    @Query("SELECT * FROM issues WHERE LOWER(TRIM(studentEmail)) = LOWER(TRIM(:email)) AND LOWER(TRIM(syncKey)) = LOWER(TRIM(:syncKey)) LIMIT 1")
     suspend fun getIssueBySyncKey(email: String, syncKey: String): IssueEntity?
+
+    @Query(
+        """
+        UPDATE issues
+        SET title = :title,
+            description = :description,
+            category = :category,
+            status = :status,
+            timeAgo = :timeAgo,
+            createdAt = :createdAt
+        WHERE LOWER(TRIM(studentEmail)) = LOWER(TRIM(:email))
+          AND LOWER(TRIM(syncKey)) = LOWER(TRIM(:syncKey))
+        """
+    )
+    suspend fun updateIssueFromSync(
+        email: String,
+        syncKey: String,
+        title: String,
+        description: String,
+        category: String,
+        status: String,
+        timeAgo: String,
+        createdAt: Long
+    )
 
     @Query("SELECT * FROM issues WHERE LOWER(TRIM(studentEmail)) = LOWER(TRIM(:email)) AND UPPER(TRIM(category)) = UPPER(TRIM(:category)) ORDER BY id DESC")
     fun getIssuesByCategory(email: String, category: String): Flow<List<IssueEntity>>
@@ -112,7 +139,7 @@ interface HostelDao {
     suspend fun deleteIssue(issue: IssueEntity)
 }
 
-@Database(entities = [UserEntity::class, IssueEntity::class], version = 5, exportSchema = false)
+@Database(entities = [UserEntity::class, IssueEntity::class], version = 6, exportSchema = false)
 abstract class HostelDatabase : RoomDatabase() {
     abstract fun hostelDao(): HostelDao
 
