@@ -23,6 +23,14 @@
           }
         },
         {
+          "client_id": "2475045038-qiid5165mo26pf34ai117kaqj4tsdt2e.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.hostelfix",
+            "certificate_hash": "84d5fe097d304782b3f264151aeddce0234aa942"
+          }
+        },
+        {
           "client_id": "2475045038-ginqkrmuta8k629jid8tklepaoufre56.apps.googleusercontent.com",
           "client_type": 3
         }
