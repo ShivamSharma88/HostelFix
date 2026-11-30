@@ -54,6 +54,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class MainActivity : ComponentActivity() {
     companion object {
         private const val SYNC_TAG = "FirebaseSync"
+        private const val DEFAULT_STUDENT_NAME = "Student"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,7 +74,7 @@ class MainActivity : ComponentActivity() {
                     val issueSync = remember { FirebaseIssueSync(dao) }
                     val profileSync = remember { FirebaseProfileSync(dao) }
                     var activeRegNo by remember { mutableStateOf<String?>(null) }
-                    var studentName by remember { mutableStateOf("Student") }
+                    var studentName by remember { mutableStateOf(DEFAULT_STUDENT_NAME) }
                     var lastSubmitTime by remember { mutableLongStateOf(0L) }
 
                     var openCount by remember { mutableIntStateOf(0) }
@@ -92,6 +93,7 @@ class MainActivity : ComponentActivity() {
                         val cleanRegNo = activeRegNo?.trim()?.takeIf { it.isNotEmpty() }
                         if (cleanRegNo == null) {
                             issueSync.stopLiveSync()
+                            studentName = DEFAULT_STUDENT_NAME
                             openCount = 0
                             inProgressCount = 0
                             resolvedCount = 0
@@ -123,10 +125,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             issueSync.startLiveSyncForStudent(cleanRegNo, lifecycleScope)
-                            withContext(Dispatchers.IO) {
-                                dao.getUserByUsername(cleanRegNo)
-                            }?.let { refreshed ->
-                                studentName = refreshed.name
+                            val refreshedName = withContext(Dispatchers.IO) {
+                                dao.getUserByUsername(cleanRegNo)?.name?.trim()
+                            }
+                            if (!refreshedName.isNullOrBlank()) {
+                                studentName = refreshedName
                             }
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
@@ -219,9 +222,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    suspend fun loadWardenIssues(): List<FirebaseIssueRecord> {
+                        return try {
+                            withTimeoutOrNull(10_000L) {
+                                withContext(Dispatchers.IO) {
+                                    issueSync.fetchAllIssuesForWarden()
+                                }
+                            }.orEmpty()
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                            Log.e(SYNC_TAG, "Warden fetch failed", e)
+                            emptyList()
+                        }
+                    }
+
                     fun refreshWardenIssues() {
                         coroutineScope.launch {
-                            wardenIssues = issueSync.fetchAllIssuesForWarden()
+                            wardenIssues = loadWardenIssues()
                         }
                     }
 
@@ -249,7 +266,7 @@ class MainActivity : ComponentActivity() {
                                 profileSync = profileSync,
                                 onLoginSuccess = { user ->
                                     activeRegNo = user.username.trim()
-                                    studentName = user.name
+                                    studentName = user.name.trim().ifBlank { DEFAULT_STUDENT_NAME }
                                     navController.navigate("home") {
                                         popUpTo("login") { inclusive = true }
                                         launchSingleTop = true
@@ -257,7 +274,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onWardenLoginSuccess = {
                                     coroutineScope.launch {
-                                        wardenIssues = issueSync.fetchAllIssuesForWarden()
+                                        wardenIssues = loadWardenIssues()
                                         navController.navigate("warden_dashboard") {
                                             popUpTo("login") { inclusive = true }
                                             launchSingleTop = true
@@ -271,9 +288,18 @@ class MainActivity : ComponentActivity() {
                                 issues = wardenIssues,
                                 onUpdateStatus = { regNo, syncKey, newStatus ->
                                     coroutineScope.launch {
-                                        val updated = issueSync.updateIssueStatus(regNo, syncKey, newStatus)
-                                        if (updated) {
-                                            wardenIssues = issueSync.fetchAllIssuesForWarden()
+                                        try {
+                                            val updated = withTimeoutOrNull(8_000L) {
+                                                withContext(Dispatchers.IO) {
+                                                    issueSync.updateIssueStatus(regNo, syncKey, newStatus)
+                                                }
+                                            } ?: false
+                                            if (updated) {
+                                                wardenIssues = loadWardenIssues()
+                                            }
+                                        } catch (e: Exception) {
+                                            if (e is CancellationException) throw e
+                                            Log.e(SYNC_TAG, "Warden status update failed", e)
                                         }
                                     }
                                 },
@@ -326,6 +352,7 @@ class MainActivity : ComponentActivity() {
                                     issueSync.stopLiveSync()
                                     FirebaseAuthHelper.signOut()
                                     activeRegNo = null
+                                    studentName = DEFAULT_STUDENT_NAME
                                     openCount = 0
                                     inProgressCount = 0
                                     resolvedCount = 0
@@ -355,7 +382,7 @@ class MainActivity : ComponentActivity() {
                                 profileSync = profileSync,
                                 onNavigateBack = { navController.popBackStack() },
                                 onSaved = { updatedName ->
-                                    studentName = updatedName
+                                    studentName = updatedName.trim().ifBlank { DEFAULT_STUDENT_NAME }
                                     navController.popBackStack()
                                 }
                             )

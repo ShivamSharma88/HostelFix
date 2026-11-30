@@ -36,11 +36,16 @@ class FirebaseProfileSync(
             .replace("@", "_at_")
             .replace(Regex("[.#$\\[\\]/]"), "_")
 
-    private fun profileRef(regNo: String) =
+    private fun studentRef(regNo: String) =
         database.reference
             .child("students")
             .child(sanitizeKey(regNo))
-            .child("profile")
+
+    private fun profileRef(regNo: String) =
+        studentRef(regNo).child("profile")
+
+    private fun issuesRef(regNo: String) =
+        studentRef(regNo).child("issues")
 
     private fun googleLinkRef(email: String) =
         database.reference
@@ -100,14 +105,45 @@ class FirebaseProfileSync(
         }
     }
 
-    suspend fun restoreProfile(regNo: String) = withContext(Dispatchers.IO) {
+    suspend fun restoreProfile(
+        regNo: String,
+        fallbackPlainPassword: String? = null
+    ) = withContext(Dispatchers.IO) {
         val cleanRegNo = regNo.trim()
         if (cleanRegNo.isBlank()) return@withContext
         if (!FirebaseAuthHelper.ensureStudentSignedIn()) return@withContext
 
         try {
             val remote = profileRef(cleanRegNo).get().await()
-                .getValue(FirebaseUserProfile::class.java) ?: return@withContext
+                .getValue(FirebaseUserProfile::class.java)
+
+            if (remote == null) {
+                // Legacy account recovery: if issues exist under this regNo without a profile node,
+                // seed a local Room user and backfill the missing profile node in Firebase.
+                val hasRemoteIssues = issuesRef(cleanRegNo).limitToFirst(1).get().await().exists()
+                val existingLocal = dao.getUserByUsername(cleanRegNo)
+
+                if (existingLocal != null) {
+                    backupProfile(existingLocal)
+                } else if (hasRemoteIssues && RegistrationNumberHelper.isValid(cleanRegNo)) {
+                    val passwordToHash = fallbackPlainPassword?.takeIf { it.isNotBlank() }
+                        ?: UUID.randomUUID().toString()
+                    val recoveredUser = UserEntity(
+                        username = cleanRegNo,
+                        password = PasswordHasher.hashPassword(passwordToHash),
+                        name = "Student $cleanRegNo",
+                        hostelNumber = "",
+                        roomNumber = "",
+                        phoneNumber = "",
+                        department = "",
+                        linkedGoogleEmail = null,
+                        photoUrl = null
+                    )
+                    dao.insertUser(recoveredUser)
+                    backupProfile(recoveredUser)
+                }
+                return@withContext
+            }
 
             val remoteUsername = remote.username.trim()
             val remoteEmail = remote.linkedGoogleEmail?.trim()?.lowercase()?.ifBlank { null }
@@ -136,10 +172,12 @@ class FirebaseProfileSync(
             } else {
                 val targetRegNo = remoteUsername.ifBlank { cleanRegNo }
                 if (RegistrationNumberHelper.isValid(targetRegNo)) {
+                    val passwordToHash = fallbackPlainPassword?.takeIf { it.isNotBlank() }
+                        ?: UUID.randomUUID().toString()
                     dao.insertUser(
                         UserEntity(
                             username = targetRegNo,
-                            password = PasswordHasher.hashPassword(UUID.randomUUID().toString()),
+                            password = PasswordHasher.hashPassword(passwordToHash),
                             name = remote.name.trim().ifBlank { "Student $targetRegNo" },
                             hostelNumber = remote.hostelNumber.trim(),
                             roomNumber = remote.roomNumber.trim(),
